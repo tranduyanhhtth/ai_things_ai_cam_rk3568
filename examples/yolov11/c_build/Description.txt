@@ -1,0 +1,127 @@
+/*
+Copyright: 2025 (C) Aithings
+Author: PhongNN
+Date: 09/05/2025
+Description: camera_service
+*/
+
+# camera_service
+
+## Features
+
+| Function                                             | Status |
+| ---------------------------------------------------- | ------ |
+| Multi-camera capture                                 | ✅     |v
+| Overlay video with metadata                          | ✅     |v
+| Real-time streaming (UDP)                            | ✅     |v
+| Real-time local recording (MP4 + timestamp accurate) | ✅     |v
+| Dynamic file split after 180 seconds                 | ✅     |v
+| Save videos on SD, auto create folder                | ✅     |v
+| Playback stored video over UDP                       | ✅     |v
+| Control streaming/playback via cam_config file       | ✅     |v
+| Video file listing every day                         | ✅     |v
+| Auto check SD card                                   | ✅     |v
+| Auto cleanup videos and list files to free SD space  | ✅     |v
+| Cleanup log files after LOG_KEEP_DAYS                | ✅     |?
+| RAM usage monitoring + safe shutdown                 | ✅     |v
+| Logging and self-diagnostics                         | ✅     |v
+| Signal-safe exit handling                            | ✅     |v
+| Threaded per-camera processing                       | ✅     |v
+| Robust config file read/write with locking           | ✅     |v
+
+---
+
+## Detailed Features
+
+### 1. Multi-Camera Video Capture & Overlay
+- Supports up to 4 cameras (`CameraConfig` array, global).
+- Captures from `/dev/videoX` using `v4l2src` and `appsink`.
+- Overlays metadata (LicensePlate, Name, Longitude, Latitude, Speed, Time) on each frame using Cairo graphics.
+- Overlay uses semi-transparent black background and white text for readability.
+- Overlay info is per-camera and can be updated dynamically.
+
+### 2. Real-Time Video Streaming per Camera
+- Each camera streams captured and overlayed video via UDP:
+  ```
+  appsrc → videoconvert → mpph264enc → h264parse → rtph264pay → udpsink
+  ```
+- Separate UDP ports and destination IPs for each camera.
+- Streaming can be controlled dynamically via camera config files (updated by MQTT or other means).
+- Uses pipeline PAUSED state to save memory when not streaming.
+- Per-camera streaming state (`streaming_enabled`, `streaming_active`) is managed in the global config.
+
+### 3. Local Video Recording per Camera
+- Records video into local MP4 files on SD card.
+- File naming: `CamX_YYYYMMDDhhmmss.mp4` (exact start time).
+- Splits recording every `VIDEO_DURATION` (default: 180s, configurable).
+- Ensures accurate timestamps using `GST_BUFFER_PTS/DTS/DURATION`.
+- Maintains and updates a daily video list file.
+- Deletes oldest files if disk space is low.
+- Deletes old videos and list files after a configurable retention period.
+
+### 4. Playback Function
+- Supports playback of stored videos over UDP:
+  ```
+  filesrc → qtdemux → h264parse → rtph264pay → udpsink
+  ```
+- Playback can be triggered by setting `playback_enabled` in the camera config file.
+- Playback is sent to the current UDP IP/port for that camera.
+- After playback, live streaming is resumed automatically.
+
+### 5. Storage Management
+- Records to SD card.
+- Automatically mounts SD card if not already mounted.
+- Checks available disk space before recording; deletes oldest `.mp4` files if space is low.
+- Stops recording if SD card becomes unavailable and resumes when available.
+
+### 6. RAM and RSS Monitoring and Self-Protection
+- Checks RAM and RSS before starting camera threads.
+- If available RAM drops below `REQUIRED_RAM_KB` or RSS is too high, triggers safe shutdown and stops all pipelines.
+
+### 7. Logging System
+- Logs all events to log files with:
+  - Firmware version
+  - Timestamp
+  - Uptime
+  - RAM status
+  - Message (ERROR, WARNING, NOTIFICATION tags)
+- All `printf`, `g_print`, and `g_printerr` replaced with `write_log`.
+- Redirects `stdout` and `stderr` to log files or `/dev/null` as needed.
+
+### 8. Safe Thread Termination (Signal Handling)
+- Handles `SIGINT`, `SIGTERM`, `SIGQUIT`, and `SIGHUP` for graceful shutdown.
+- Signals all threads to stop and waits for clean exit.
+- Cleans up lock files and updates status files on exit.
+
+### 9. Modular Pipeline Builders
+- `build_capture_pipeline`: Camera input to appsink.
+- `build_stream_pipeline`: Real-time UDP streaming.
+- `build_record_pipeline`: Local MP4 recording (uses splitmuxsink for file splitting).
+- `push_frame_to_src`: Pushes buffer into appsrc with correct timestamp (solves video duration bug).
+- `finalize_pipeline` and `finalize_recording_pipeline`: Clean up and flush pipelines safely.
+
+### 10. Robust Config File Handling
+- Per-camera config files: `/root/cam_config_<index>.txt`
+- Uses `flock` for safe concurrent read/write.
+- Validates config file content and cam_index.
+- Video file name format is checked; invalid names are replaced with `"none"`.
+
+### 11. Threaded Per-Camera Processing
+- Each camera runs in its own thread.
+- All per-camera state (pipelines, flags, UDP/IP/port, overlay info) is stored in the global `g_camcfg[]` array.
+- No local copies; all updates are global and thread-safe (per camera).
+
+## Technical Notes
+
+- **SD Card Handling**: Uses `statvfs` and `mount` to check and mount SD card at runtime.
+- **RAM/RSS Check**: Parses `/proc/meminfo` for `MemAvailable` and checks process RSS.
+- **Thread Safety**: Each camera thread only accesses its own config; shared resources use mutexes if needed.
+- **Pipeline State Management**: Uses PAUSED/NULL states to minimize memory usage when idle.
+- **Error Handling**: Logs all errors and warnings for diagnostics.
+- **Extensible**: Modular design allows easy addition of new features or camera channels.
+- **Resource Limits**: Increases file descriptor limit and sets OOM score for reliability.
+- **Lock File**: Prevents multiple instances from running.
+
+---
+
+For further details, refer to the source code and comments in `main.c`.
